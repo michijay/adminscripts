@@ -41,7 +41,11 @@ DATE_DIFFERENCE_DAYS=$((DATE_DIFFERENCE_SECONDS/60/60/24))
 		LOGMSG=$(basename "$0")" : $(date "+%d.%b.%Y - %H:%M:%S %Z") : Cert is valid for less than $DAYS_TO_RENEW days! - Renewing the certificate..."
                 echo $LOGMSG
                 logger $LOGMSG
-		/usr/bin/systemctl stop apache2 && /usr/bin/certbot renew && /usr/bin/systemctl restart apache2
+		systemctl stop apache2
+		systemctl restart lighttpd
+		certbot renew
+		systemctl stop lighttpd
+		systemctl restart apache2
 		# send notify mail
 		echo "$MESSAGE" | mutt -s "$SUBJECT" -e "set from=$MAILFROM" \
 		-e "set smtp_url=smtp://$SMTPUSER@$SMTPSERVER:$SMTPPORT/" \
