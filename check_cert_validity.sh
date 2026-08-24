@@ -46,6 +46,8 @@ DATE_DIFFERENCE_DAYS=$((DATE_DIFFERENCE_SECONDS/60/60/24))
 		certbot renew
 		systemctl stop lighttpd
 		systemctl restart apache2
+		systemctl restart postfix
+		systemctl restart dovecot
 		# send notify mail
 		echo "$MESSAGE" | mutt -s "$SUBJECT" -e "set from=$MAILFROM" \
 		-e "set smtp_url=smtp://$SMTPUSER@$SMTPSERVER:$SMTPPORT/" \
