@@ -12,19 +12,36 @@
 
 set -euo pipefail
 
-ZFS_POOL="tank"
+ZFS_POOL="${ZFS_POOL:-tank}"
 HOME_DATASET="${ZFS_POOL}/home"
 HOME_BASE="/${ZFS_POOL}/home"
-DEFAULT_SHELL="/bin/bash"
+DEFAULT_SHELL="${DEFAULT_SHELL:-/bin/bash}"
+MIN_PASSPHRASE_LEN="${MIN_PASSPHRASE_LEN:-8}"
 
 KEYFILE=""
+CREATED_DATASET=""
+CREATED_USER=""
 
 cleanup() {
     if [[ -n "${KEYFILE}" && -e "${KEYFILE}" ]]; then
         shred -u "${KEYFILE}" 2>/dev/null || rm -f "${KEYFILE}"
     fi
 }
-trap cleanup EXIT
+
+rollback_on_error() {
+    local exit_code=$?
+    cleanup
+    if [[ "${exit_code}" -ne 0 ]]; then
+        echo "Error occurred (exit ${exit_code}). Rolling back..." >&2
+        if [[ -n "${CREATED_USER}" ]] && getent passwd "${CREATED_USER}" >/dev/null 2>&1; then
+            userdel "${CREATED_USER}" 2>/dev/null || true
+        fi
+        if [[ -n "${CREATED_DATASET}" ]] && zfs list "${CREATED_DATASET}" >/dev/null 2>&1; then
+            zfs destroy -r "${CREATED_DATASET}" 2>/dev/null || true
+        fi
+    fi
+}
+trap rollback_on_error EXIT
 
 echo "▒███████▒  █████▒ ██████     █    ██  ██░ ██ ▓█████   ██████ "
 echo "▒ ▒ ▒ ▄▀░▓██   ▒▒██    ▒     ██  ▓██▒▓██░ ██▒▓█   ▀ ▒██    ▒ "
@@ -35,10 +52,10 @@ echo "░▒▒ ▓░▒░▒ ▒ ░   ▒ ▒▓▒ ▒ ░   ░▒▓▒ �
 echo "░░▒ ▒ ░ ▒ ░     ░ ░▒  ░ ░   ░░▒░ ░ ░  ▒ ░▒░ ░ ░ ░  ░░ ░▒  ░ ░"
 echo "░ ░ ░ ░ ░ ░ ░   ░  ░  ░      ░░░ ░ ░  ░  ░░ ░   ░   ░  ░  ░  "
 echo "  ░ ░                 ░        ░      ░  ░  ░   ░  ░      ░  "
-echo "                                         Version : "$VERSION""
+echo "                                         Version : "${VERSION:-unknown}""
 echo "+-+-+-+ +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+"
 echo "|Z|F|S| |U|s|e|r|-|H|o|m|e|-|E|n|c|r|y|p|t|i|o|n| |S|c|r|i|p|t|"
-echo "+-+-+-+ +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+"                                                
+echo "+-+-+-+ +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+"
 sleep 2
 
 # --- Root check ---
@@ -74,14 +91,19 @@ if zfs list "${USER_DATASET}" >/dev/null 2>&1; then
     exit 1
 fi
 
-# --- Prompt for password once (with confirmation) ---
-read -rs -p "Password for '${USERNAME}' (used for ZFS and login): " PASSWORD
+# --- Prompt for password once (with confirmation and length check) ---
+read -rs -p "Password for '${USERNAME}' (min ${MIN_PASSPHRASE_LEN} chars, used for ZFS and login): " PASSWORD
 echo
 read -rs -p "Confirm password: " PASSWORD_CONFIRM
 echo
 
 if [[ -z "${PASSWORD}" ]]; then
     echo "Error: Password cannot be empty." >&2
+    exit 1
+fi
+
+if [[ "${#PASSWORD}" -lt "${MIN_PASSPHRASE_LEN}" ]]; then
+    echo "Error: Password must be at least ${MIN_PASSPHRASE_LEN} characters long for ZFS encryption." >&2
     exit 1
 fi
 
@@ -110,6 +132,7 @@ zfs create \
     -o keylocation="file://${KEYFILE}" \
     -o mountpoint="${USER_HOME}" \
     "${USER_DATASET}"
+CREATED_DATASET="${USER_DATASET}"
 
 # Switch keylocation to prompt so ZFS does not expect the temporary keyfile later
 zfs set keylocation=prompt "${USER_DATASET}"
@@ -121,6 +144,7 @@ KEYFILE=""
 # --- Create system user (-M because the ZFS home dataset already exists) ---
 echo "Creating system user '${USERNAME}'..."
 useradd -M -d "${USER_HOME}" -s "${DEFAULT_SHELL}" "${USERNAME}"
+CREATED_USER="${USERNAME}"
 
 # --- Populate home directory from /etc/skel and set permissions ---
 cp -a /etc/skel/. "${USER_HOME}/"
@@ -131,5 +155,9 @@ chmod 700 "${USER_HOME}"
 echo "Setting login password for '${USERNAME}'..."
 printf '%s:%s\n' "${USERNAME}" "${PASSWORD}" | chpasswd
 unset PASSWORD
+
+# Clear rollback markers on full success
+CREATED_DATASET=""
+CREATED_USER=""
 
 echo "Done: User '${USERNAME}' and encrypted home '${USER_HOME}' (${USER_DATASET}) have been created."
